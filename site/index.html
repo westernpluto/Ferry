@@ -100,6 +100,14 @@
   #progress li.done { color: var(--ok); }
   .button.small { margin-top: 18px; }
   button.button:disabled { opacity: .5; }
+  .step { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+  .step h3 { font-size: 17px; margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+  .num { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 13px;
+    background: var(--accent); color: var(--accent-text); font-size: 15px; flex: none; }
+  .link-button { display: block; text-align: center; text-decoration: none; margin-top: 0; }
+  details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+  details.more > summary { cursor: pointer; color: var(--accent); font-size: 15px; }
+  .footer { text-align: center; margin: 8px 0 0; }
 </style>
 </head>
 <body>
@@ -119,40 +127,48 @@
   </section>
 
   <details class="card" id="sign-card">
-    <summary id="sign-summary">Sign with your certificate</summary>
-    <p class="hint">Everyone signs in their own copy of Ferry on GitHub, so your certificate and app stay in
-      your account. Your files are encrypted in this browser before they're sent. Takes about 5–10 minutes.</p>
+    <summary id="sign-summary">Get Ferry</summary>
+    <p class="hint">Three steps, about 10 minutes the first time. Everything happens in your own GitHub account.</p>
     <form id="sign-form" autocomplete="off">
-      <label for="repo">Your copy of Ferry</label>
-      <input type="text" id="repo" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="your-name/Ferry">
-      <p class="hint">Don't have one? <a id="fork-link" target="_blank" rel="noopener">Copy Ferry to your GitHub account</a>.
-        Then, in your copy: <b>Settings › Pages › Source: GitHub Actions</b>, and open the <b>Actions</b> tab once
-        to turn workflows on.</p>
-      <label for="p12">Certificate (.p12)</label>
-      <input type="file" id="p12">
-      <label for="p12-password">Certificate password</label>
-      <input type="password" id="p12-password" autocomplete="off">
-      <label for="profile">Provisioning profile (.mobileprovision)</label>
-      <input type="file" id="profile">
-      <p class="note" id="profile-summary" hidden></p>
-      <label for="bundle-id">Bundle ID <span class="opt">(optional)</span></label>
-      <input type="text" id="bundle-id" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="com.you.ferry">
-      <label for="keep">Install link</label>
-      <select id="keep">
-        <option value="15">Private, removed after 15 minutes</option>
-        <option value="30" selected>Private, removed after 30 minutes</option>
-        <option value="60">Private, removed after 1 hour</option>
-        <option value="120">Private, removed after 2 hours</option>
-        <option value="public">Public, stays on your page</option>
-      </select>
-      <p class="hint">A private link is a secret address only you get. After it's removed, nothing signed is left online.</p>
-      <label class="check"><input type="checkbox" id="forget" checked> Delete my certificate and profile from GitHub after signing</label>
-      <label for="token">GitHub token</label>
-      <input type="password" id="token" autocomplete="off">
-      <p class="hint"><a id="token-link" target="_blank" rel="noopener">Create a fine-grained token</a>:
-        Repository access › Only select repositories › your copy. Permissions: <b>Actions</b> and <b>Secrets</b>
-        set to Read and write, <b>Pages</b> set to Read. A 7-day expiry is plenty. It's only used in this tab and never saved.</p>
-      <button class="button small" id="sign-button" type="submit">Sign &amp; Publish</button>
+      <div class="step">
+        <h3><span class="num">1</span> Copy Ferry to your GitHub</h3>
+        <a class="secondary-button link-button" id="fork-link" target="_blank" rel="noopener">Copy Ferry</a>
+        <label for="repo">Your copy</label>
+        <input type="text" id="repo" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="your-name/Ferry">
+      </div>
+      <div class="step">
+        <h3><span class="num">2</span> Make a key for it</h3>
+        <a class="secondary-button link-button" id="token-link" target="_blank" rel="noopener">Make a Key on GitHub</a>
+        <p class="hint">Choose your copy under <b>Repository access</b>, tap <b>Generate token</b>, and paste it here.
+          It's only used on this page.</p>
+        <label for="token">Key</label>
+        <input type="password" id="token" autocomplete="off" placeholder="github_pat_…">
+      </div>
+      <div class="step">
+        <h3><span class="num">3</span> Add your certificate</h3>
+        <label for="p12">Certificate (.p12)</label>
+        <input type="file" id="p12">
+        <label for="p12-password">Password</label>
+        <input type="password" id="p12-password" autocomplete="off">
+        <label for="profile">Profile (.mobileprovision)</label>
+        <input type="file" id="profile">
+        <p class="note" id="profile-summary" hidden></p>
+      </div>
+      <details class="more">
+        <summary>More options</summary>
+        <label for="bundle-id">Bundle ID <span class="opt">(optional)</span></label>
+        <input type="text" id="bundle-id" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="com.you.ferry">
+        <label for="keep">Install link</label>
+        <select id="keep">
+          <option value="15">Private, 15 minutes</option>
+          <option value="30" selected>Private, 30 minutes</option>
+          <option value="60">Private, 1 hour</option>
+          <option value="120">Private, 2 hours</option>
+          <option value="public">Public, always on your page</option>
+        </select>
+        <label class="check"><input type="checkbox" id="forget" checked> Delete my certificate from GitHub afterwards</label>
+      </details>
+      <button class="button small" id="sign-button" type="submit">Install Ferry</button>
       <ol id="progress" hidden></ol>
       <div id="result" class="note" hidden>
         <b>Your install link</b>
@@ -163,26 +179,19 @@
       </div>
     </form>
   </details>
-
   <section class="card" id="after">
     <h2>After installing</h2>
     <ol>
-      <li>Wait for the icon to finish loading on the Home Screen.</li>
-      <li id="devmode" hidden>Development build: turn on Developer Mode in Settings › Privacy &amp; Security, then restart.</li>
-      <li>Open Ferry and set up signing and the install certificate in Settings. Everything after that works offline.</li>
+      <li id="devmode" hidden>Turn on Developer Mode in Settings › Privacy &amp; Security, then restart.</li>
+      <li>Open Ferry and follow <b>Get Started</b>.</li>
     </ol>
   </section>
-
   <section class="card" id="details" hidden>
     <h2>This build</h2>
     <dl id="facts"></dl>
   </section>
 
-  <section class="card">
-    <h2>Offline</h2>
-    <p style="margin:0">This page keeps working without a connection once you've opened it. Add it to your Home Screen from the Share menu. Installing still needs internet, because iOS downloads the app itself.</p>
-    <small id="offline-state"></small>
-  </section>
+  <small class="footer" id="offline-state"></small>
 </main>
 
 <script src="vendor/nacl-fast.min.js"></script>
@@ -218,11 +227,11 @@
   function render() {
     var online = navigator.onLine;
     document.getElementById("offline-state").textContent =
-      online ? "You're online." : "You're offline. Showing the saved copy of this page.";
+      online ? "Tip: add this page to your Home Screen. It opens offline too." : "You're offline. This is the saved copy of the page.";
 
     if (missingPrivate) {
       installButton.setAttribute("aria-disabled", "true");
-      setStatus(online ? "This install link has expired or was replaced. Sign again to get a new one."
+      setStatus(online ? "This install link has expired. Get a new one below."
                        : "Connect to the internet to use this install link.", "warn");
       return;
     }
@@ -232,12 +241,12 @@
     }
     if (!info.signed && info.private) {
       installButton.setAttribute("aria-disabled", "true");
-      setStatus("Install links on this page are private. Open the link you got after signing, or sign below.", "warn");
+      setStatus("Use your private install link, or get Ferry below.", "warn");
       return;
     }
     if (!info.signed) {
       installButton.setAttribute("aria-disabled", "true");
-      setStatus("Not signed yet. Use “Sign with your certificate” below.", "warn");
+      setStatus("Get your own copy of Ferry below.", "warn");
       return;
     }
     if (!online) {
@@ -272,7 +281,7 @@
       var signCard = document.getElementById("sign-card");
       signCard.open = !(info && info.signed);
       document.getElementById("sign-summary").textContent =
-        info && info.signed ? "Sign again with a different certificate" : "Sign with your certificate";
+        info && info.signed ? "Get Ferry with your own certificate" : "Get Ferry";
       if (info) {
         document.getElementById("version").textContent =
           "Version " + info.version + " (" + info.build + ")" + (info.signed ? " · " + info.profileKind : "");

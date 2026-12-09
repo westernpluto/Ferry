@@ -11,6 +11,30 @@ them install on your paired watch too.
 Apps that are already signed for your devices can be installed without signing. Apple TV apps
 (tvOS) are signed the same way and installed on a paired Apple TV over Wi-Fi (see *Apple TV*).
 
+## Get Ferry (no computer needed)
+
+You need a GitHub account, plus your certificate (`.p12`) and a provisioning profile for Ferry.
+
+1. Open the install page (`https://<user>.github.io/Ferry/`) in Safari and tap **Copy Ferry**.
+2. Tap **Make a Key on GitHub**, choose your copy, generate the key and paste it in.
+3. Add your certificate and profile, then tap **Install Ferry**.
+
+About 10 minutes later the page shows **Install**. Then open Ferry and follow **Get Started**.
+
+<details>
+<summary>What happens to my certificate?</summary>
+
+- It's encrypted in your browser and saved only in **your** copy, then deleted once Ferry is signed.
+- The signed app goes to a private link that stops working after 30 minutes (change this under
+  **More options**).
+- The key is only used on that page and is never saved. It expires after 7 days.
+- If GitHub won't let the page turn on Actions or Pages in your copy, the page tells you which
+  setting to open.
+
+You can also add the secrets yourself (`SIGNING_CERTIFICATE_P12` and `PROVISIONING_PROFILE` as
+base64, `SIGNING_CERTIFICATE_PASSWORD`) and run the **Install page** workflow.
+</details>
+
 ## Sources and updates
 
 The **Sources** tab takes AltStore-style sources: a JSON file listing apps and their versions, the
@@ -179,54 +203,6 @@ The detail screen flags:
 - watch app bundle IDs that don't start with the iOS app's bundle ID, or a `WKCompanionAppBundleIdentifier` mismatch
 - the iOS app and watch app signed by different teams
 - a UDID checker: paste your watch's UDID to see whether the profile includes it
-
-## Installing the app itself from GitHub Pages (no Mac needed)
-
-Ferry's install page lets anyone sign and install Ferry with their own certificate, in their own
-GitHub account. Nothing personal goes through anyone else's repository or page.
-
-**One-time setup (each person):**
-1. **Copy Ferry to your account:** fork this repository (the page links to it). The original must be
-   public for others to copy it.
-2. In your copy, turn on **Settings › Pages › Source: GitHub Actions**, and open the **Actions** tab once
-   to turn workflows on.
-3. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for **your copy
-   only**, with **Actions** and **Secrets** set to *Read and write* and **Pages** set to *Read*. A short
-   expiry is fine.
-
-**Signing, on any Ferry install page** (`https://<user>.github.io/<repo>/`), under **Sign with your certificate**:
-enter your copy (`your-name/Ferry`), pick your **.p12** and password and your **.mobileprovision**, choose
-how long the install link should last, paste the token, and tap **Sign & Publish**. The page:
-
-1. Reads the profile in the browser and rejects expired or App Store profiles, or a bundle ID the profile
-   doesn't cover. (With a wildcard `com.you.*` profile the app is signed as `com.you.ferry`.)
-2. Checks your copy has the workflow, workflows turned on and Pages set up, and explains how to fix
-   anything that's missing.
-3. Encrypts your files in the browser (libsodium sealed boxes, as GitHub requires) and saves them as your
-   copy's secrets, then starts its build and follows it.
-4. Gives you your install link. Open it in Safari on the iPhone and tap **Install**.
-
-### Private by default
-
-| What | Where it goes |
-| --- | --- |
-| Your `.p12`, password and profile | Encrypted secrets in **your** copy. They can't be read back, and by default they're **deleted as soon as the build has used them**. The build keeps them in a temporary keychain that's deleted afterwards |
-| The signed Ferry app (it includes your profile: team name and device UDIDs) | Your Pages site, in a folder named by a random 256-bit key (`…/i/<key>/`). Nobody can guess it, and nothing on the public page points to it. You get the link `…/#k=<key>`. The part after `#` is never sent to a server |
-| How long it stays online | Removed automatically after 15, 30 (default), 60 or 120 minutes: the workflow republishes the site without it. Or choose **Public** to keep an always-available Install button |
-| The build's own copy of the site | Deleted from the run as soon as it's deployed, so it can't be downloaded from the Actions tab |
-| Your token | Only used in that browser tab, never saved. Only the name of your copy is remembered on that device |
-
-The one limit is that iOS downloads the app with no login, so while the link is up, anyone who has it
-could download the app. That's why it's secret and short-lived. Once Ferry is installed, nothing else
-needs the web: it signs and installs your apps on the iPhone, offline.
-
-You can also add the secrets by hand in your copy's Settings (`SIGNING_CERTIFICATE_P12`,
-`SIGNING_CERTIFICATE_PASSWORD`, `PROVISIONING_PROFILE` as base64 for the files, and optionally
-`INSTALL_KEY`, 64 hex characters, for private mode) and run the **Install page** workflow.
-
-The page is plain static files: no server code and no outside scripts or fonts (TweetNaCl, public domain,
-is bundled for the encryption). It's cached by a service worker, so it opens without a connection and
-can be added to the Home Screen. Signing and installing need internet.
 
 ## Building
 

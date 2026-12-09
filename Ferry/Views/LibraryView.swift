@@ -49,24 +49,7 @@ struct LibraryView: View {
 
     private var sidebar: some View {
         List(selection: $selection) {
-            if !signing.isReady {
-                Section {
-                    Button {
-                        showingSettings = true
-                    } label: {
-                        Label {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Set up signing").font(.headline)
-                                Text("Add your certificate and profiles once to install any of your apps.")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        } icon: {
-                            Image(systemName: "signature")
-                        }
-                    }
-                }
-            }
+            GetStartedSection(showingImporter: $showingImporter)
 
             Section {
                 ForEach(store.packages) { package in
@@ -88,7 +71,7 @@ struct LibraryView: View {
         }
         .refreshable { await sources.refresh() }
         .overlay {
-            if store.packages.isEmpty && signing.isReady {
+            if store.packages.isEmpty && signing.isReady && GetStartedSection.isHidden {
                 ContentUnavailableHint(showingImporter: $showingImporter, isEmpty: true)
             }
         }
@@ -196,5 +179,97 @@ private struct PackageRow: View {
             }
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// First-run checklist: the three things a new user needs, each opening the right screen and
+/// ticking itself off when done. Hides once everything's done, or when dismissed.
+private struct GetStartedSection: View {
+    @Binding var showingImporter: Bool
+
+    @EnvironmentObject private var store: PackageStore
+    @EnvironmentObject private var signing: SigningStore
+    @AppStorage(SettingsKey.mode) private var mode: InstallMode = .local
+    @AppStorage(SettingsKey.host) private var host = SettingsDefault.host
+    @AppStorage(Self.hiddenKey) private var dismissed = false
+    @StateObject private var certificate = LocalCertificateSetup()
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var showingSigning = false
+    @State private var showingInstallMethod = false
+
+    private static let hiddenKey = "getStarted.hidden"
+    static var isHidden: Bool { UserDefaults.standard.bool(forKey: hiddenKey) }
+
+    private var signingDone: Bool { signing.isReady }
+    private var installDone: Bool { mode == .remote || certificate.status == .trusted }
+    private var appDone: Bool { !store.packages.isEmpty }
+    private var allDone: Bool { signingDone && installDone && appDone }
+
+    var body: some View {
+        Group {
+            if !dismissed && !allDone {
+                Section {
+                    step(1, "Add your certificate", "Your .p12 and provisioning profiles, once.", done: signingDone) {
+                        showingSigning = true
+                    }
+                    step(2, "Allow installing from this iPhone", "Create and trust Ferry's certificate. About a minute.", done: installDone) {
+                        showingInstallMethod = true
+                    }
+                    step(3, "Add an app", "Pick an .ipa, or get one in the Sources tab.", done: appDone) {
+                        showingImporter = true
+                    }
+                } header: {
+                    HStack {
+                        Text("Get Started")
+                        Spacer()
+                        Button("Hide") { dismissed = true }
+                            .font(.caption)
+                    }
+                }
+            }
+        }
+        .onAppear { certificate.refresh(host: host) }
+        .onChange(of: scenePhase) { phase in
+            // Trust is turned on in the Settings app; check again on return.
+            if phase == .active { certificate.refresh(host: host) }
+        }
+        .onChange(of: allDone) { done in
+            if done { dismissed = true }
+        }
+        .sheet(isPresented: $showingSigning) {
+            NavigationStack {
+                SigningSettingsView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showingSigning = false } }
+                    }
+            }
+        }
+        .sheet(isPresented: $showingInstallMethod, onDismiss: { certificate.refresh(host: host) }) {
+            NavigationStack {
+                InstallMethodView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showingInstallMethod = false } }
+                    }
+            }
+        }
+    }
+
+    private func step(_ number: Int, _ title: String, _ detail: String, done: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: done ? "checkmark.circle.fill" : "\(number).circle")
+                    .font(.title2)
+                    .foregroundStyle(done ? Color.green : Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline).foregroundStyle(done ? Color.secondary : Color.primary)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !done { Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary) }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(done)
     }
 }

@@ -151,7 +151,7 @@
         if (!response.ok) {
           var hint = response.status === 401 ? " Check the token."
             : response.status === 403 || response.status === 404
-              ? " Check the token is for this repository, with Actions and Secrets set to Read and write and Pages to Read."
+              ? " Check the key is for this copy, with Actions, Secrets and Pages set to Read and write."
               : "";
           throw new Error((data && data.message ? data.message : "GitHub error " + response.status) + "." + hint);
         }
@@ -244,6 +244,47 @@
       : "Open it in Safari on your iPhone.";
   }
 
+  // ---- Turning things on -------------------------------------------------------------
+  /// A fresh copy has workflows and Pages switched off. Turn them on with the key where GitHub
+  /// allows it, so people don't have to find the settings. Whatever can't be turned on is
+  /// reported later with a link to the right setting.
+  function prepareCopy(token, repo, results) {
+    var repository = results[0], pages = results[1], workflow = results[2];
+    var fixes = [];
+    if (workflow && workflow.state && workflow.state !== "active") {
+      fixes.push(github(token, "PUT", "/repos/" + repo + "/actions/workflows/" + workflow.id + "/enable")
+        .then(function () { return github(token, "GET", "/repos/" + repo + "/actions/workflows/" + WORKFLOW, null, true); })
+        .then(function (fresh) { workflow = fresh || workflow; })
+        .catch(function () { /* reported below */ }));
+    }
+    if (workflow && (!pages || pages.build_type !== "workflow")) {
+      var turnOn = pages
+        ? github(token, "PUT", "/repos/" + repo + "/pages", { build_type: "workflow" })
+        : github(token, "POST", "/repos/" + repo + "/pages", { build_type: "workflow" });
+      fixes.push(turnOn
+        .then(function () { return github(token, "GET", "/repos/" + repo + "/pages", null, true); })
+        .then(function (fresh) { pages = fresh || pages; })
+        .catch(function () { /* reported below */ }));
+    }
+    return Promise.all(fixes).then(function () { return [repository, pages, workflow]; });
+  }
+
+  /// GitHub's new-token page, filled in with a name, a short expiry and the permissions Ferry
+  /// needs. Settings GitHub doesn't recognise are simply ignored.
+  function tokenURL(repo) {
+    var owner = (repo || "").split("/")[0];
+    var params = [
+      "name=" + encodeURIComponent("Ferry install"),
+      "description=" + encodeURIComponent("Lets the Ferry install page sign and publish Ferry in your copy."),
+      "expires_in=7",
+      "actions=write",
+      "secrets=write",
+      "pages=write",
+    ];
+    if (/^[\w.-]+$/.test(owner)) params.push("target_name=" + encodeURIComponent(owner));
+    return "https://github.com/settings/personal-access-tokens/new?" + params.join("&");
+  }
+
   // ---- Main action -----------------------------------------------------------------
   function start(event) {
     event.preventDefault();
@@ -259,9 +300,10 @@
     $("result").hidden = true;
 
     if (!navigator.onLine) { step("You're offline. Connect to the internet first.", "warn"); return; }
-    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { step("Enter your copy as owner/name, for example your-name/Ferry.", "warn"); return; }
-    if (!token) { step("Paste your GitHub token.", "warn"); return; }
-    if (!profileInfo) { step("Choose your provisioning profile.", "warn"); return; }
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { step("Step 1: enter your copy, for example your-name/Ferry.", "warn"); return; }
+    if (!token) { step("Step 2: paste your key.", "warn"); return; }
+    if (!$("p12").files.length) { step("Step 3: choose your certificate (.p12).", "warn"); return; }
+    if (!profileInfo) { step("Step 3: choose your profile (.mobileprovision).", "warn"); return; }
     if (profileInfo.kind === "App Store" || (profileInfo.expires && profileInfo.expires <= new Date())) {
       step("That profile can't be used (see above).", "warn"); return;
     }
@@ -279,31 +321,31 @@
         p12Base64 = SealedBox.toBase64(files[0]);
         profileBase64 = SealedBox.toBase64(files[1]);
         current.className = "done";
-        current = step("Checking your copy of Ferry…");
+        current = step("Checking your copy…");
         return Promise.all([
           github(token, "GET", "/repos/" + repo),
           github(token, "GET", "/repos/" + repo + "/pages", null, true),
           github(token, "GET", "/repos/" + repo + "/actions/workflows/" + WORKFLOW, null, true),
-        ]);
+        ]).then(function (results) { return prepareCopy(token, repo, results); });
       })
       .then(function (results) {
         var repository = results[0], pages = results[1], workflow = results[2];
         if (!workflow) {
-          throw linkedError("This repository doesn't have Ferry's Install page workflow. Make your own copy of Ferry first.",
+          throw linkedError("That isn't a copy of Ferry. Do step 1 first.",
                             $("fork-link").href, "Copy Ferry");
         }
         if (workflow.state && workflow.state !== "active") {
-          throw linkedError("Workflows are turned off in your copy. Open its Actions tab and turn them on.",
+          throw linkedError("One more thing: open your copy's Actions tab, tap the green button to turn workflows on, then tap Install Ferry again.",
                             "https://github.com/" + repo + "/actions", "Open Actions");
         }
         if (!pages || pages.build_type !== "workflow") {
-          throw linkedError("Turn on GitHub Pages in your copy (Source: GitHub Actions), then try again.",
+          throw linkedError("One more thing: in your copy's Pages settings, set Source to GitHub Actions, then tap Install Ferry again.",
                             "https://github.com/" + repo + "/settings/pages", "Open Pages settings");
         }
         siteBase = (pages.html_url || "").replace(/\/?$/, "/");
         rememberRepository(repo);
         current.className = "done";
-        current = step("Encrypting and saving to your copy's secrets…");
+        current = step("Saving your certificate (encrypted)…");
         return github(token, "GET", "/repos/" + repo + "/actions/secrets/public-key").then(function (key) {
           return { key: key, defaultBranch: repository.default_branch };
         });
@@ -328,7 +370,7 @@
         p12Base64 = profileBase64 = password = null;
         $("p12-password").value = "";
         current.className = "done";
-        current = step("Starting the build…");
+        current = step("Building and signing Ferry (5–10 minutes)…");
         since = Date.now();
         var inputs = { keep_minutes: isPrivate ? keep : "0" };
         if (bundleID) inputs.bundle_id = bundleID;
@@ -384,7 +426,8 @@
   var home = siteRepository();
   $("repo").value = storedRepository() || home;
   $("fork-link").href = home ? "https://github.com/" + home + "/fork" : "https://github.com/";
-  $("token-link").href = "https://github.com/settings/personal-access-tokens/new";
+  $("token-link").href = tokenURL($("repo").value);
+  $("repo").addEventListener("input", function () { $("token-link").href = tokenURL($("repo").value); });
   $("profile").addEventListener("change", function () {
     profileInfo = null;
     readFile($("profile"))
