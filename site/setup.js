@@ -14,7 +14,13 @@
 
   var API = "https://api.github.com";
   var WORKFLOW = "pages.yml";
-  var SECRET_NAMES = ["SIGNING_CERTIFICATE_P12", "SIGNING_CERTIFICATE_PASSWORD", "PROVISIONING_PROFILE", "INSTALL_KEY"];
+  var CERT_SECRETS = ["SIGNING_CERTIFICATE_P12", "SIGNING_CERTIFICATE_PASSWORD", "PROVISIONING_PROFILE"];
+  var APPLE_SECRETS = ["APPLE_ID_EMAIL", "APPLE_ID_PASSWORD", "DEVICE_UDID", "FERRY_TRANSFER_KEY"];
+  var SECRET_NAMES = CERT_SECRETS.concat(APPLE_SECRETS, ["INSTALL_KEY"]);
+  var CODE_WORKFLOW = "appleid-code.yml";
+  var UDID_PATTERN = /^[0-9A-F]{8}-[0-9A-F]{16}$|^[0-9A-F]{40}$/i;
+
+  function method() { return $("method-certificate").checked ? "certificate" : "appleid"; }
   var $ = function (id) { return document.getElementById(id); };
 
   var profileInfo = null;
@@ -181,7 +187,7 @@
 
   /// Waits for the run's deploy job. Private runs keep going afterwards (they wait to
   /// take the app down again), so the run itself isn't finished at that point.
-  function waitForDeploy(token, repo, since, line) {
+  function waitForDeploy(token, repo, since, line, onJobs) {
     var deadline = Date.now() + 30 * 60 * 1000;
     var started = Date.now();
     var run = null;
@@ -198,9 +204,19 @@
         line.dataset.url = run.html_url;
         return github(token, "GET", "/repos/" + repo + "/actions/runs/" + run.id + "/jobs").then(function (data) {
           var jobs = data.jobs || [];
+          if (onJobs) onJobs(run, jobs);
           var failed = jobs.filter(function (j) { return ["failure", "cancelled", "timed_out"].indexOf(j.conclusion) >= 0; })[0];
+          if (failed && failed.name === "appleid") {
+            throw linkedError("Signing in to Apple didn't work. The log says why: usually a wrong password, a missing or wrong code, or Apple's limit of 3 apps and 10 App IDs a week on free accounts.",
+                              run.html_url, "Open the build log");
+          }
           if (failed) {
             throw linkedError("The " + failed.name + " step failed. Open the log to see why. A wrong .p12 password is the most common cause.", run.html_url, "Open the build log");
+          }
+          var appleid = jobs.filter(function (j) { return j.name === "appleid"; })[0];
+          if (appleid && appleid.status === "in_progress") {
+            line.textContent = "Signing in to Apple…";
+            return sleep(4000).then(poll);
           }
           var deploy = jobs.filter(function (j) { return j.name === "deploy"; })[0];
           if (deploy && deploy.conclusion === "success") return run;
@@ -242,6 +258,63 @@
       ? "Works until " + new Date(expiresAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) +
         ". Open it in Safari on your iPhone. Only people with this link can see it."
       : "Open it in Safari on your iPhone.";
+  }
+
+  // ---- Two-factor code (Apple ID) -------------------------------------------------------
+  var codeState = { token: null, repo: null, key: null, ref: null, sentAt: 0 };
+
+  /// Shows the code box while the build's "Sign in to Apple" step is running.
+  function watchForCode(token, repo, transferKey, jobs) {
+    codeState.token = token; codeState.repo = repo; codeState.key = transferKey;
+    var job = jobs.filter(function (j) { return j.name === "appleid"; })[0];
+    var signingIn = job && (job.steps || []).some(function (s) { return s.name === "Sign in to Apple" && s.status === "in_progress"; });
+    var box = $("code-box");
+    if (signingIn && box.hidden) {
+      box.hidden = false;
+      $("code").value = "";
+      $("code").focus();
+    } else if (!signingIn) {
+      box.hidden = true;
+    }
+    // After a code was sent, offer to send another in case it was wrong.
+    if (codeState.sentAt && Date.now() - codeState.sentAt > 25000) {
+      $("code-send").disabled = false;
+      $("code-send").textContent = "Send a New Code";
+    }
+  }
+
+  function hex(bytes) {
+    return Array.prototype.map.call(bytes, function (b) { return ("0" + b.toString(16)).slice(-2); }).join("");
+  }
+
+  /// Encrypts the code as the build expects (XOR with SHA-256(key + nonce)) and hands it over
+  /// by starting the "Apple ID code" workflow, whose run name carries it.
+  function sendCode() {
+    var code = $("code").value.replace(/\D/g, "");
+    if (code.length < 6) { $("code").focus(); return; }
+    var nonce = randomKey().slice(0, 16);
+    var data = new TextEncoder().encode(codeState.key + nonce);
+    $("code-send").disabled = true;
+    $("code-send").textContent = "Sending…";
+    crypto.subtle.digest("SHA-256", data)
+      .then(function (digest) {
+        var pad = new Uint8Array(digest);
+        var plain = new TextEncoder().encode(code);
+        var cipher = plain.map(function (b, i) { return b ^ pad[i]; });
+        return github(codeState.token, "POST", "/repos/" + codeState.repo + "/actions/workflows/" + CODE_WORKFLOW + "/dispatches", {
+          ref: codeState.ref || "main",
+          inputs: { nonce: nonce, code: hex(cipher) },
+        });
+      })
+      .then(function () {
+        codeState.sentAt = Date.now();
+        $("code-send").textContent = "Sent. Signing in…";
+      })
+      .catch(function (error) {
+        $("code-send").disabled = false;
+        $("code-send").textContent = "Send Code";
+        step("Couldn't send the code: " + error.message, "warn");
+      });
   }
 
   // ---- Turning things on -------------------------------------------------------------
@@ -302,24 +375,36 @@
     if (!navigator.onLine) { step("You're offline. Connect to the internet first.", "warn"); return; }
     if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { step("Step 1: enter your copy, for example your-name/Ferry.", "warn"); return; }
     if (!token) { step("Step 2: paste your key.", "warn"); return; }
-    if (!$("p12").files.length) { step("Step 3: choose your certificate (.p12).", "warn"); return; }
-    if (!profileInfo) { step("Step 3: choose your profile (.mobileprovision).", "warn"); return; }
-    if (profileInfo.kind === "App Store" || (profileInfo.expires && profileInfo.expires <= new Date())) {
-      step("That profile can't be used (see above).", "warn"); return;
-    }
-    if (bundleID && !profileInfo.covers(bundleID)) {
-      step("The profile's App ID (" + profileInfo.pattern + ") doesn't cover " + bundleID + ".", "warn"); return;
+    var useAppleID = method() === "appleid";
+    var appleEmail = $("apple-email").value.trim();
+    var applePassword = $("apple-password").value;
+    var udid = $("udid").value.trim().toUpperCase();
+    if (useAppleID) {
+      if (!appleEmail || !applePassword) { step("Step 3: enter your Apple ID and password.", "warn"); return; }
+      if (!UDID_PATTERN.test(udid)) { step("Step 3: enter this iPhone's UDID (tap Find My UDID).", "warn"); return; }
+    } else {
+      if (!$("p12").files.length) { step("Step 3: choose your certificate (.p12).", "warn"); return; }
+      if (!profileInfo) { step("Step 3: choose your profile (.mobileprovision).", "warn"); return; }
+      if (profileInfo.kind === "App Store" || (profileInfo.expires && profileInfo.expires <= new Date())) {
+        step("That profile can't be used (see above).", "warn"); return;
+      }
+      if (bundleID && !profileInfo.covers(bundleID)) {
+        step("The profile's App ID (" + profileInfo.pattern + ") doesn't cover " + bundleID + ".", "warn"); return;
+      }
     }
 
     button.disabled = true;
-    var current = step("Reading your files…");
+    var current = step(useAppleID ? "Getting ready…" : "Reading your files…");
     var p12Base64, profileBase64, since, siteBase, run;
     var installKey = isPrivate ? randomKey() : "";
+    var transferKey = randomKey();
 
-    Promise.all([readFile($("p12")), readFile($("profile"))])
+    (useAppleID ? Promise.resolve(null) : Promise.all([readFile($("p12")), readFile($("profile"))]))
       .then(function (files) {
-        p12Base64 = SealedBox.toBase64(files[0]);
-        profileBase64 = SealedBox.toBase64(files[1]);
+        if (files) {
+          p12Base64 = SealedBox.toBase64(files[0]);
+          profileBase64 = SealedBox.toBase64(files[1]);
+        }
         current.className = "done";
         current = step("Checking your copy…");
         return Promise.all([
@@ -345,13 +430,19 @@
         siteBase = (pages.html_url || "").replace(/\/?$/, "/");
         rememberRepository(repo);
         current.className = "done";
-        current = step("Saving your certificate (encrypted)…");
+        current = step(useAppleID ? "Saving your Apple ID (encrypted)…" : "Saving your certificate (encrypted)…");
+        codeState.ref = repository.default_branch;
         return github(token, "GET", "/repos/" + repo + "/actions/secrets/public-key").then(function (key) {
           return { key: key, defaultBranch: repository.default_branch };
         });
       })
       .then(function (ctx) {
-        var secrets = {
+        var secrets = useAppleID ? {
+          APPLE_ID_EMAIL: appleEmail,
+          APPLE_ID_PASSWORD: applePassword,
+          DEVICE_UDID: udid,
+          FERRY_TRANSFER_KEY: transferKey,
+        } : {
           SIGNING_CERTIFICATE_P12: p12Base64,
           SIGNING_CERTIFICATE_PASSWORD: password,
           PROVISIONING_PROFILE: profileBase64,
@@ -363,12 +454,17 @@
             key_id: ctx.key.key_id,
           });
         });
+        // Only one way of signing at a time: remove the other one's secrets.
+        (useAppleID ? CERT_SECRETS : APPLE_SECRETS).forEach(function (name) {
+          writes.push(github(token, "DELETE", "/repos/" + repo + "/actions/secrets/" + name, null, true));
+        });
         if (!isPrivate) writes.push(github(token, "DELETE", "/repos/" + repo + "/actions/secrets/INSTALL_KEY", null, true));
         return Promise.all(writes).then(function () { return ctx.defaultBranch; });
       })
       .then(function (defaultBranch) {
-        p12Base64 = profileBase64 = password = null;
+        p12Base64 = profileBase64 = password = applePassword = null;
         $("p12-password").value = "";
+        $("apple-password").value = "";
         current.className = "done";
         current = step("Building and signing Ferry (5–10 minutes)…");
         since = Date.now();
@@ -379,7 +475,11 @@
           inputs: inputs,
         });
       })
-      .then(function () { return waitForDeploy(token, repo, since, current); })
+      .then(function () {
+        return waitForDeploy(token, repo, since, current, useAppleID ? function (run, jobs) {
+          watchForCode(token, repo, transferKey, jobs);
+        } : null);
+      })
       .then(function (finished) {
         run = finished;
         current.className = "done";
@@ -407,6 +507,7 @@
         }
       })
       .catch(function (error) {
+        $("code-box").hidden = true;
         current.className = "warn";
         current.textContent = error.message;
         var url = error.url || current.dataset.url;
@@ -435,6 +536,47 @@
       .catch(function (error) { showProfile(null, error.message); });
   });
   $("sign-form").addEventListener("submit", start);
+  $("code-send").addEventListener("click", sendCode);
+  $("code").addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); sendCode(); } });
+
+  // Signing method: show the matching fields, and remember the choice.
+  function showMethod() {
+    var apple = method() === "appleid";
+    $("appleid-fields").hidden = !apple;
+    $("certificate-fields").hidden = apple;
+    try { localStorage.setItem("ferry.method", method()); } catch (e) { /* private browsing */ }
+  }
+  try { if (localStorage.getItem("ferry.method") === "certificate") $("method-certificate").checked = true; } catch (e) { /* ignore */ }
+  $("method-appleid").addEventListener("change", showMethod);
+  $("method-certificate").addEventListener("change", showMethod);
+  showMethod();
+
+  // UDID: from the UDID service's redirect (…#udid=…), or remembered on this device.
+  var udidMatch = /[#&]udid=([0-9A-Fa-f-]{25,40})/.exec(location.hash);
+  if (udidMatch) {
+    try { localStorage.setItem("ferry.udid", udidMatch[1].toUpperCase()); } catch (e) { /* ignore */ }
+    history.replaceState(null, "", location.pathname + location.search);
+    $("sign-card").open = true;
+  }
+  try { $("udid").value = localStorage.getItem("ferry.udid") || ""; } catch (e) { /* ignore */ }
+  $("udid").addEventListener("change", function () {
+    try { localStorage.setItem("ferry.udid", $("udid").value.trim().toUpperCase()); } catch (e) { /* ignore */ }
+  });
+  try { $("apple-email").value = localStorage.getItem("ferry.appleEmail") || ""; } catch (e) { /* ignore */ }
+  $("apple-email").addEventListener("change", function () {
+    try { localStorage.setItem("ferry.appleEmail", $("apple-email").value.trim()); } catch (e) { /* ignore */ }
+  });
+  // The page's own UDID service if this copy has one (see udid-service/), otherwise a public one.
+  fetch("info.json", { cache: "no-store" })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .catch(function () { return null; })
+    .then(function (info) {
+      var service = info && info.udidService;
+      var back = location.origin + location.pathname;
+      $("udid-link").href = service
+        ? service.replace(/\/?$/, "/") + "profile?return=" + encodeURIComponent(back)
+        : "https://udid.tech";
+    });
   $("result-copy").addEventListener("click", function () {
     var text = $("result-link").value;
     (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject())

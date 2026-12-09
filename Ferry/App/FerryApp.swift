@@ -10,6 +10,7 @@ struct FerryApp: App {
     @StateObject private var appleTV = AppleTVStore()
     @StateObject private var history = InstallHistory()
     @StateObject private var updater = SelfUpdater()
+    @StateObject private var appleID = AppleIDStore()
 
     var body: some Scene {
         WindowGroup {
@@ -21,6 +22,7 @@ struct FerryApp: App {
                 .environmentObject(appleTV)
                 .environmentObject(history)
                 .environmentObject(updater)
+                .environmentObject(appleID)
                 .onAppear {
                     installer.appleTV = appleTV
                     installer.history = history
@@ -47,6 +49,8 @@ struct RootView: View {
     @EnvironmentObject private var history: InstallHistory
     @EnvironmentObject private var updater: SelfUpdater
     @EnvironmentObject private var installer: InstallCoordinator
+    @EnvironmentObject private var appleID: AppleIDStore
+    @State private var offeringRenewal = false
 
     @State private var offeredUpdate: SourceStore.Update?
     @State private var selfInstall: AppPackage?
@@ -90,6 +94,15 @@ struct RootView: View {
         } message: {
             Text(selfUpdateError ?? "")
         }
+        .sheet(item: $appleID.codePrompt) { prompt in
+            AppleIDCodeSheet(prompt: prompt)
+        }
+        .alert("Renew Ferry", isPresented: $offeringRenewal) {
+            Button("Renew") { renewSelf() }
+            Button("Later", role: .cancel) {}
+        } message: {
+            Text("Ferry's 7-day signature runs out \(SelfUpdater.expiresAt.map { $0.formatted(.relative(presentation: .named)) } ?? "soon"). Renewing re-signs it with your Apple ID and installs it again. Ferry closes while iOS installs it.")
+        }
         .sheet(item: $selfInstall, onDismiss: {
             installer.stop()
             if let lastSelfInstall { store.removeSignedCopy(of: lastSelfInstall) }
@@ -98,10 +111,23 @@ struct RootView: View {
         }
     }
 
+    private func renewSelf() {
+        Task {
+            do {
+                let tvs = appleTV.devices.compactMap(\.info?.udid)
+                let package = try await updater.renew(appleID: appleID, signing: signing, installer: installer, appleTVs: tvs)
+                lastSelfInstall = nil
+                selfInstall = package
+            } catch {
+                selfUpdateError = error.localizedDescription
+            }
+        }
+    }
+
     private func installSelf(_ update: SourceStore.Update) {
         Task {
             do {
-                let package = try await updater.install(update, store: store, sources: sources, signing: signing, installer: installer)
+                let package = try await updater.install(update, store: store, sources: sources, signing: signing, installer: installer, appleID: appleID)
                 lastSelfInstall = package
                 selfInstall = package
             } catch {
@@ -116,6 +142,8 @@ struct RootView: View {
         await sources.refresh()
         if let update = updater.availableUpdate(in: sources), updater.shouldPrompt(for: update) {
             offeredUpdate = update
+        } else if updater.shouldOfferRenewal(appleID: appleID) {
+            offeringRenewal = true
         }
         if !appleTV.devices.isEmpty {
             await appleTV.refreshInstalledApps()

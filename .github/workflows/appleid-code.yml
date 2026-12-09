@@ -1,0 +1,27 @@
+name: Apple ID code
+
+# Carries a two-factor code from the install page to a waiting "Install page" run.
+# The code is in the run's name, encrypted with a key only that run and the page have,
+# so nothing readable is ever shown. No job runs.
+run-name: "Ferry code ${{ inputs.nonce }}.${{ inputs.code }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        description: Random value (set by the install page)
+        required: true
+        type: string
+      code:
+        description: Encrypted code (set by the install page)
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  carry:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - run: "true"

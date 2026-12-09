@@ -7,6 +7,8 @@ struct FerryUpdateView: View {
     @EnvironmentObject private var store: PackageStore
     @EnvironmentObject private var signing: SigningStore
     @EnvironmentObject private var installer: InstallCoordinator
+    @EnvironmentObject private var appleID: AppleIDStore
+    @EnvironmentObject private var appleTV: AppleTVStore
 
     @State private var installing: AppPackage?
     @State private var lastInstalled: AppPackage?
@@ -40,6 +42,17 @@ struct FerryUpdateView: View {
                 }
                 Button("Check Now") { Task { await sources.refresh() } }
                     .disabled(sources.isRefreshing)
+                if let expires = SelfUpdater.expiresAt {
+                    LabeledContent("Signature expires", value: expires.formatted(date: .abbreviated, time: .shortened))
+                }
+                if appleID.isSignedIn {
+                    Button {
+                        renew()
+                    } label: {
+                        Label("Renew Now", systemImage: "arrow.clockwise.circle")
+                    }
+                    .disabled(installer.phase.isBusy || updater.isPreparing)
+                }
             } footer: {
                 Text("Ferry downloads the update, signs it with your certificate under the bundle ID and team it has now, and installs it over itself. Your apps, profiles and certificate stay. Ferry closes while iOS installs the update.")
             }
@@ -85,10 +98,23 @@ struct FerryUpdateView: View {
         }
     }
 
+    private func renew() {
+        Task {
+            do {
+                let package = try await updater.renew(appleID: appleID, signing: signing, installer: installer,
+                                                      appleTVs: appleTV.devices.compactMap(\.info?.udid))
+                lastInstalled = nil
+                installing = package
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
     private func startUpdate(_ update: SourceStore.Update) {
         Task {
             do {
-                let package = try await updater.install(update, store: store, sources: sources, signing: signing, installer: installer)
+                let package = try await updater.install(update, store: store, sources: sources, signing: signing, installer: installer, appleID: appleID)
                 lastInstalled = package
                 installing = package
             } catch {

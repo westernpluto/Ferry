@@ -13,6 +13,13 @@ name: Install page
 #                                  under i/<key>/ (only reachable with the link) and
 #                                  removed again after `keep_minutes`.
 # Bundle ID: the `bundle_id` input, or the repository variable APP_BUNDLE_ID.
+#
+# Or sign with a free Apple ID instead (no paid developer account), via the page's
+# "Use my Apple ID" option. It saves these secrets, and sends the two-factor code through the
+# "Apple ID code" workflow while this one waits:
+#   APPLE_ID_EMAIL, APPLE_ID_PASSWORD   the Apple ID
+#   DEVICE_UDID                          the iPhone to register
+#   FERRY_TRANSFER_KEY                   random key made by the page
 
 on:
   push:
@@ -50,15 +57,72 @@ jobs:
         run: |
           echo "::notice::GitHub Pages isn't enabled yet. Turn it on in Settings › Pages (Source: GitHub Actions), then re-run this workflow."
 
-  build:
+  appleid:
+    # Free Apple ID signing: sign in to Apple, get a development certificate and a profile.
+    # Runs its own anisette server (device information Apple requires at sign-in), so no
+    # outside server is involved.
     needs: check
     if: needs.check.outputs.base_url != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      used: ${{ steps.use.outputs.used }}
+    steps:
+      - name: Is an Apple ID saved?
+        id: use
+        env:
+          HAS_APPLE_ID: ${{ secrets.APPLE_ID_EMAIL != '' && secrets.APPLE_ID_PASSWORD != '' && secrets.FERRY_TRANSFER_KEY != '' }}
+        run: echo "used=$HAS_APPLE_ID" >> "$GITHUB_OUTPUT"
+      - if: steps.use.outputs.used == 'true'
+        uses: actions/checkout@v4
+      - if: steps.use.outputs.used == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Packages/AppleAccount
+      - name: Build the Apple ID tool
+        if: steps.use.outputs.used == 'true'
+        working-directory: Packages/AppleAccount
+        run: cargo build --release --locked --bin ferry-appleid
+      - name: Start an anisette server
+        if: steps.use.outputs.used == 'true'
+        run: |
+          docker run -d --name anisette -p 6969:6969 dadoum/anisette-v3-server:latest >/dev/null || true
+          for i in $(seq 1 30); do curl -fsS http://localhost:6969/ >/dev/null 2>&1 && exit 0; sleep 2; done
+          echo "::warning::The local anisette server didn't start; using ${ANISETTE_FALLBACK:-the default server}."
+        env:
+          ANISETTE_FALLBACK: ${{ vars.ANISETTE_URL }}
+      - name: Sign in to Apple
+        # The install page watches for this step and asks for the two-factor code.
+        if: steps.use.outputs.used == 'true'
+        env:
+          APPLE_ID_EMAIL: ${{ secrets.APPLE_ID_EMAIL }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          DEVICE_UDID: ${{ secrets.DEVICE_UDID }}
+          FERRY_TRANSFER_KEY: ${{ secrets.FERRY_TRANSFER_KEY }}
+          BUNDLE_ID: ${{ inputs.bundle_id || vars.APP_BUNDLE_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if curl -fsS http://localhost:6969/ >/dev/null 2>&1; then export ANISETTE_URL=http://localhost:6969
+          else export ANISETTE_URL="${{ vars.ANISETTE_URL }}"; fi
+          python3 scripts/ci_appleid.py Packages/AppleAccount/target/release/ferry-appleid appleid-out
+      - if: steps.use.outputs.used == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          # Encrypted with the page's key (certificate) and the Apple ID password (app state).
+          name: appleid-signing
+          path: appleid-out
+          retention-days: 1
+
+  build:
+    needs: [check, appleid]
+    if: always() && needs.check.outputs.base_url != '' && needs.appleid.result != 'failure'
     runs-on: xcode-27
     outputs:
       private: ${{ steps.site.outputs.private }}
       keep_minutes: ${{ steps.site.outputs.keep_minutes }}
     env:
-      HAS_SIGNING: ${{ secrets.SIGNING_CERTIFICATE_P12 != '' && secrets.PROVISIONING_PROFILE != '' }}
+      HAS_SIGNING: ${{ (secrets.SIGNING_CERTIFICATE_P12 != '' && secrets.PROVISIONING_PROFILE != '') || needs.appleid.outputs.used == 'true' }}
+      USES_APPLE_ID: ${{ needs.appleid.outputs.used == 'true' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -94,6 +158,44 @@ jobs:
           cp -R "$APP" unsigned/Payload/
           (cd unsigned && zip -qry ../Ferry-unsigned.ipa Payload)
 
+      - if: env.USES_APPLE_ID == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: appleid-signing
+          path: appleid-out
+
+      - name: Use the Apple ID certificate
+        if: env.USES_APPLE_ID == 'true'
+        env:
+          FERRY_TRANSFER_KEY: ${{ secrets.FERRY_TRANSFER_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OPENSSL=openssl
+          if command -v brew >/dev/null && [ -x "$(brew --prefix openssl@3 2>/dev/null)/bin/openssl" ]; then
+            OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          fi
+          "$OPENSSL" enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:FERRY_TRANSFER_KEY \
+            -in appleid-out/appleid.enc -out appleid.json
+          python3 - <<'PY'
+          import json, os
+          values = json.load(open("appleid.json"))
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              for name in ("SIGNING_CERTIFICATE_P12", "SIGNING_CERTIFICATE_PASSWORD", "PROVISIONING_PROFILE"):
+                  print(f"::add-mask::{values[name]}")
+                  env.write(f"APPLEID_{name}={values[name]}\n")
+              env.write(f"APPLEID_BUNDLE_ID={values['APP_BUNDLE_ID']}\n")
+              env.write(f"APPLEID_FREE={values.get('FREE_ACCOUNT', 'true')}\n")
+          PY
+          rm -f appleid.json
+          # Ferry picks up the sign-in from here, so it needs no second 2FA (still encrypted).
+          if [ -f appleid-out/AppleIDSetup.enc ]; then cp appleid-out/AppleIDSetup.enc "$APP/AppleIDSetup.enc"; fi
+          # The run's copy isn't needed any more.
+          api() { curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$@"; }
+          for id in $(api "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" |
+                      python3 -c 'import json,sys; print(" ".join(str(a["id"]) for a in json.load(sys.stdin)["artifacts"] if a["name"] == "appleid-signing"))'); do
+            api -X DELETE "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$id" || true
+          done
+
       - name: Sign app
         if: env.HAS_SIGNING == 'true'
         env:
@@ -101,7 +203,18 @@ jobs:
           SIGNING_CERTIFICATE_PASSWORD: ${{ secrets.SIGNING_CERTIFICATE_PASSWORD }}
           PROVISIONING_PROFILE: ${{ secrets.PROVISIONING_PROFILE }}
           APP_BUNDLE_ID: ${{ inputs.bundle_id || vars.APP_BUNDLE_ID }}
-        run: scripts/ci_sign_app.sh "$APP" Ferry.ipa signing-info.json
+        run: |
+          if [ "$USES_APPLE_ID" = "true" ]; then
+            export SIGNING_CERTIFICATE_P12="$APPLEID_SIGNING_CERTIFICATE_P12"
+            export SIGNING_CERTIFICATE_PASSWORD="$APPLEID_SIGNING_CERTIFICATE_PASSWORD"
+            export PROVISIONING_PROFILE="$APPLEID_PROVISIONING_PROFILE"
+            export APP_BUNDLE_ID="$APPLEID_BUNDLE_ID"
+          fi
+          scripts/ci_sign_app.sh "$APP" Ferry.ipa signing-info.json
+          if [ "$USES_APPLE_ID" = "true" ]; then
+            # The page then tells free-account users to trust the developer in Settings.
+            python3 -c 'import json,sys; p="signing-info.json"; d=json.load(open(p)); d["freeAccount"]=sys.argv[1]=="true"; d["appleID"]=True; json.dump(d,open(p,"w"),indent=2)' "${APPLEID_FREE:-true}"
+          fi
 
       - name: No signing secrets
         if: env.HAS_SIGNING != 'true'
@@ -113,9 +226,11 @@ jobs:
           INSTALL_KEY: ${{ secrets.INSTALL_KEY }}
           KEEP_MINUTES: ${{ inputs.keep_minutes || '30' }}
           BASE_URL: ${{ needs.check.outputs.base_url }}
+          UDID_SERVICE_URL: ${{ vars.UDID_SERVICE_URL }}
         run: |
           COMMON=(--base-url "$BASE_URL" --version "$APP_VERSION" --build "$APP_BUILD"
-                  --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --unsigned-ipa Ferry-unsigned.ipa)
+                  --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --unsigned-ipa Ferry-unsigned.ipa
+                  --udid-service "$UDID_SERVICE_URL")
           KEEP=$(python3 -c 'import sys; v=sys.argv[1]; print(max(0, min(240, int(v))) if v.isdigit() else 30)' "$KEEP_MINUTES")
           PRIVATE=false
           SIGNED=()

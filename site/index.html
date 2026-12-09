@@ -108,6 +108,13 @@
   details.more { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
   details.more > summary { cursor: pointer; color: var(--accent); font-size: 15px; }
   .footer { text-align: center; margin: 8px 0 0; }
+  .choice { display: grid; gap: 8px; margin-bottom: 4px; }
+  .choice label { display: flex; gap: 10px; align-items: center; margin: 0; padding: 12px; border: 1px solid var(--line);
+    border-radius: 10px; font-weight: 600; }
+  .choice label:has(input:checked) { border-color: var(--accent); }
+  .choice input { width: 18px; height: 18px; margin: 0; }
+  #udid-link { margin-top: 8px; }
+  #code-box input { font-size: 22px; letter-spacing: .2em; text-align: center; margin: 10px 0 0; }
 </style>
 </head>
 <body>
@@ -145,14 +152,31 @@
         <input type="password" id="token" autocomplete="off" placeholder="github_pat_…">
       </div>
       <div class="step">
-        <h3><span class="num">3</span> Add your certificate</h3>
-        <label for="p12">Certificate (.p12)</label>
-        <input type="file" id="p12">
-        <label for="p12-password">Password</label>
-        <input type="password" id="p12-password" autocomplete="off">
-        <label for="profile">Profile (.mobileprovision)</label>
-        <input type="file" id="profile">
-        <p class="note" id="profile-summary" hidden></p>
+        <h3><span class="num">3</span> Sign it</h3>
+        <div class="choice" role="radiogroup">
+          <label><input type="radio" name="method" value="appleid" id="method-appleid" checked> My Apple ID <span class="opt">free</span></label>
+          <label><input type="radio" name="method" value="certificate" id="method-certificate"> My certificate <span class="opt">paid account</span></label>
+        </div>
+        <div id="appleid-fields">
+          <label for="apple-email">Apple ID</label>
+          <input type="text" id="apple-email" inputmode="email" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="you@icloud.com">
+          <label for="apple-password">Password</label>
+          <input type="password" id="apple-password" autocomplete="off">
+          <label for="udid">This iPhone's UDID</label>
+          <input type="text" id="udid" autocapitalize="characters" autocorrect="off" spellcheck="false" placeholder="00008110-…">
+          <a class="secondary-button link-button" id="udid-link" target="_blank" rel="noopener">Find My UDID</a>
+          <p class="hint">Apple will send a code to your devices during the build. Enter it here when asked.
+            Free Apple IDs: Ferry lasts 7 days at a time and refreshes itself, up to 3 apps, no push notifications.</p>
+        </div>
+        <div id="certificate-fields" hidden>
+          <label for="p12">Certificate (.p12)</label>
+          <input type="file" id="p12">
+          <label for="p12-password">Password</label>
+          <input type="password" id="p12-password" autocomplete="off">
+          <label for="profile">Profile (.mobileprovision)</label>
+          <input type="file" id="profile">
+          <p class="note" id="profile-summary" hidden></p>
+        </div>
       </div>
       <details class="more">
         <summary>More options</summary>
@@ -170,6 +194,11 @@
       </details>
       <button class="button small" id="sign-button" type="submit">Install Ferry</button>
       <ol id="progress" hidden></ol>
+      <div id="code-box" class="note" hidden>
+        <b>Enter the code Apple sent to your devices</b>
+        <input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456">
+        <button class="button small" id="code-send" type="button">Send Code</button>
+      </div>
       <div id="result" class="note" hidden>
         <b>Your install link</b>
         <input type="text" id="result-link" readonly>
@@ -182,6 +211,7 @@
   <section class="card" id="after">
     <h2>After installing</h2>
     <ol>
+      <li id="trust" hidden>Free Apple ID: in Settings › General › VPN &amp; Device Management, tap your Apple ID and Trust.</li>
       <li id="devmode" hidden>Turn on Developer Mode in Settings › Privacy &amp; Security, then restart.</li>
       <li>Open Ferry and follow <b>Get Started</b>.</li>
     </ol>
@@ -288,6 +318,7 @@
         document.getElementById("details").hidden = false;
         document.getElementById("unsigned").hidden = !info.hasUnsigned;
         document.getElementById("devmode").hidden = info.profileKind !== "Development";
+        document.getElementById("trust").hidden = !info.freeAccount;
         fact("Bundle ID", info.bundleIdentifier);
         fact("Profile", info.profileKind);
         fact("Profile expires", info.profileExpires);

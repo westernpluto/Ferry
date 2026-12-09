@@ -1,4 +1,5 @@
 import Foundation
+import ZIPFoundation
 
 /// Updates Ferry itself from a source: downloads the new build, signs it with your certificate
 /// under the bundle ID and team this copy of Ferry already has, and installs it over itself.
@@ -90,7 +91,8 @@ final class SelfUpdater: ObservableObject {
         store: PackageStore,
         sources: SourceStore,
         signing: SigningStore,
-        installer: InstallCoordinator
+        installer: InstallCoordinator,
+        appleID: AppleIDStore? = nil
     ) async throws -> AppPackage {
         isPreparing = true
         defer { isPreparing = false }
@@ -100,8 +102,11 @@ final class SelfUpdater: ObservableObject {
         }
 
         var job: SigningJob?
-        if signing.certificate != nil {
+        if signing.certificate != nil || appleID?.isSignedIn == true {
             prepareSigning(for: package, signing: signing)
+            if let appleID, appleID.isSignedIn {
+                try await appleID.prepare(package, signing: signing, appleTVs: [])
+            }
             let plan = signing.plan(for: package)
             guard plan.isComplete else { throw UpdateError.noProfile(bundleIdentifier) }
             // Ferry's own build number stays as published, so it can tell when it's up to date.
@@ -115,6 +120,65 @@ final class SelfUpdater: ObservableObject {
         installer.start(package, fileURL: store.fileURL(for: package), signing: job, target: InstallTarget.iPhoneDefault)
         skippedVersion = nil
         return package
+    }
+
+    // MARK: Renewing (free Apple IDs)
+
+    /// When this copy's signature runs out (its profile's expiry). Free Apple IDs: 7 days.
+    static var expiresAt: Date? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return (try? ProvisioningProfile.parse(data))?.expirationDate
+    }
+
+    /// Whether to offer renewing now: signed in with an Apple ID, and under 2 days left.
+    func shouldOfferRenewal(appleID: AppleIDStore, now: Date = Date()) -> Bool {
+        guard appleID.isSignedIn, let expiresAt = Self.expiresAt else { return false }
+        return expiresAt.timeIntervalSince(now) < 2 * 24 * 3600
+    }
+
+    /// Re-signs this copy of Ferry with a fresh profile from your Apple ID and installs it over
+    /// itself, so it keeps opening. Uses the app as it is on this iPhone; nothing is downloaded.
+    func renew(appleID: AppleIDStore, signing: SigningStore, installer: InstallCoordinator, appleTVs: [String]) async throws -> AppPackage {
+        isPreparing = true
+        defer { isPreparing = false }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Renew", isDirectory: true)
+        let input = folder.appendingPathComponent("Ferry.ipa")
+        let output = folder.appendingPathComponent("Ferry-signed.ipa")
+        let inspected: IPAInspector.Result = try await Task.detached(priority: .userInitiated) {
+            try Self.packageOwnBundle(into: folder, ipa: input)
+            return try IPAInspector.inspect(url: input)
+        }.value
+        let package = AppPackage(
+            id: Self.renewalID,
+            storedFileName: input.lastPathComponent,
+            originalFileName: "Ferry.ipa",
+            importedAt: Date(),
+            fileSize: 0,
+            container: inspected.container,
+            watchApps: inspected.watchApps,
+            extensions: inspected.extensions
+        )
+        prepareSigning(for: package, signing: signing)
+        try await appleID.prepare(package, signing: signing, appleTVs: appleTVs)
+        guard signing.plan(for: package).isComplete else { throw UpdateError.noProfile(bundleIdentifier) }
+        guard let job = signing.job(for: package, input: input, output: output, freshBuildNumber: false) else {
+            throw UpdateError.needsCertificate
+        }
+        installer.start(package, fileURL: input, signing: job, target: InstallTarget.iPhoneDefault)
+        return package
+    }
+
+    private static let renewalID = UUID(uuidString: "6F1D0C3A-5E2B-4C47-9A51-FE7271F00001")!
+
+    /// Zips the running app (Ferry.app) into an IPA.
+    nonisolated private static func packageOwnBundle(into folder: URL, ipa: URL) throws {
+        let fileManager = FileManager.default
+        try? fileManager.removeItem(at: folder)
+        let payload = folder.appendingPathComponent("Payload", isDirectory: true)
+        try fileManager.createDirectory(at: payload, withIntermediateDirectories: true)
+        try fileManager.copyItem(at: Bundle.main.bundleURL, to: payload.appendingPathComponent(Bundle.main.bundleURL.lastPathComponent))
+        try fileManager.zipItem(at: payload, to: ipa, shouldKeepParent: true)
     }
 
     /// Whether a library app is Ferry (as listed in a source, or this copy's own bundle ID).

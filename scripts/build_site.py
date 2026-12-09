@@ -46,6 +46,7 @@ def main():
     parser.add_argument("--unsigned-ipa")
     parser.add_argument("--install-key", default="")
     parser.add_argument("--expires-at", default="")
+    parser.add_argument("--udid-service", default="", help="Optional UDID service (udid-service/) for free Apple ID signing")
     args = parser.parse_args()
 
     key = args.install_key.strip()
@@ -76,6 +77,8 @@ def main():
         "private": bool(key),
         "hasUnsigned": False,
     }
+    if args.udid_service.startswith("https://"):
+        info["udidService"] = args.udid_service
 
     if args.unsigned_ipa and os.path.exists(args.unsigned_ipa):
         shutil.copy(args.unsigned_ipa, os.path.join(args.out, "Ferry-unsigned.ipa"))

@@ -10,6 +10,9 @@ struct PackageDetailView: View {
     @EnvironmentObject private var appleTV: AppleTVStore
     @EnvironmentObject private var history: InstallHistory
     @EnvironmentObject private var updater: SelfUpdater
+    @EnvironmentObject private var appleID: AppleIDStore
+    @State private var preparing = false
+    @State private var prepareError: String?
     @AppStorage(SettingsKey.appleTVTarget) private var appleTVTarget = ""
     @AppStorage(SettingsKey.mode) private var mode: InstallMode = .local
     @AppStorage(SettingsKey.port) private var port = SettingsDefault.port
@@ -23,7 +26,9 @@ struct PackageDetailView: View {
     @State private var showingAppleTVs = false
     @State private var matchMessage: String?
 
-    private var willSign: Bool { signing.signBeforeInstall && signing.certificate != nil }
+    private var willSign: Bool {
+        signing.signBeforeInstall && (signing.certificate != nil || appleID.isSignedIn)
+    }
     private var plan: SigningPlan? { willSign ? signing.plan(for: package) : nil }
     private var update: SourceStore.Update? { sources.update(for: package) }
     private var downloadKey: String { package.sourceLink?.bundleIdentifier ?? package.container.bundleIdentifier }
@@ -42,7 +47,8 @@ struct PackageDetailView: View {
             return "Pair an Apple TV to install this app."
         }
         if let plan {
-            if !plan.isComplete {
+            // With an Apple ID, missing profiles are fetched from Apple when installing.
+            if !plan.isComplete && !appleID.isSignedIn {
                 let names = plan.missing.map { "\($0.displayName) (\(plan.wantedIdentifier(for: $0)))" }
                 return "Add a provisioning profile for: \(names.joined(separator: ", ")), or choose bundle IDs your profiles cover."
             }
@@ -181,6 +187,11 @@ struct PackageDetailView: View {
                     }
             }
         }
+        .alert("Couldn't Get Profiles", isPresented: Binding(get: { prepareError != nil }, set: { if !$0 { prepareError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(prepareError ?? "")
+        }
         .alert("Match My Profiles", isPresented: Binding(get: { matchMessage != nil }, set: { if !$0 { matchMessage = nil } })) {
             Button("Choose Bundle IDs") { showingOverrides = true }
             Button("OK", role: .cancel) {}
@@ -226,7 +237,14 @@ struct PackageDetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(blocker != nil || installer.phase.isBusy)
+            .disabled(blocker != nil || installer.phase.isBusy || preparing)
+
+            if preparing {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text(appleID.status ?? "Getting profiles from Apple…").font(.callout).foregroundStyle(.secondary)
+                }
+            }
 
             if package.isAppleTVApp {
                 if appleTV.devices.count > 1 {
@@ -309,6 +327,24 @@ struct PackageDetailView: View {
     }
 
     private func install() {
+        guard willSign, appleID.isSignedIn else { return startInstall() }
+        // Apple ID: register App IDs and fetch fresh profiles first (renews free apps, too).
+        preparing = true
+        Task {
+            defer { preparing = false }
+            do {
+                if updater.isFerry(package, sources: sources) {
+                    updater.prepareSigning(for: package, signing: signing)
+                }
+                try await appleID.prepare(package, signing: signing, appleTVs: appleTV.devices.compactMap(\.info?.udid))
+                startInstall()
+            } catch {
+                prepareError = error.localizedDescription
+            }
+        }
+    }
+
+    private func startInstall() {
         let target: InstallTarget
         if package.isAppleTVApp, let device = targetAppleTV {
             appleTVTarget = device.id.uuidString

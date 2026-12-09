@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 /// Your signing certificate and provisioning profiles.
 struct SigningSettingsView: View {
     @EnvironmentObject private var signing: SigningStore
+    @EnvironmentObject private var appleID: AppleIDStore
 
     private enum ImportKind { case certificate, profiles }
 
@@ -20,6 +21,22 @@ struct SigningSettingsView: View {
     var body: some View {
         Form {
             Section {
+                NavigationLink {
+                    AppleIDView()
+                } label: {
+                    LabeledContent {
+                        Text(appleID.isSignedIn ? (appleID.email ?? "Signed in") : "Not signed in")
+                    } label: {
+                        Label("Apple ID", systemImage: "person.crop.circle")
+                    }
+                }
+            } header: {
+                Text("Free: your Apple ID")
+            } footer: {
+                Text("No developer account needed. Ferry gets a certificate and profiles from Apple whenever you install an app. Or, with a paid developer account, add your own certificate and profiles below.")
+            }
+
+            Section {
                 Toggle("Sign apps before installing", isOn: $signing.signBeforeInstall)
                 Toggle("New build number for each install", isOn: $signing.freshBuildNumber)
             } footer: {
@@ -29,7 +46,7 @@ struct SigningSettingsView: View {
             certificateSection
             profilesSection
 
-            Section("What you need") {
+            Section("Your own certificate: what you need") {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("1. Your certificate as a .p12: in Keychain Access on a Mac, right-click your Apple Development or Apple Distribution certificate › Export.")
                     Text("2. A .mobileprovision for each app ID: the iPhone app, the watch app and each extension. A wildcard profile (com.you.*) covers them all if the app uses no special capabilities.")

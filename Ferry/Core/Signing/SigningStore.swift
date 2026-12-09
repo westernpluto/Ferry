@@ -96,6 +96,23 @@ final class SigningStore: ObservableObject {
         return problems
     }
 
+    /// Saves profiles fetched from Apple (Apple ID signing), replacing older profiles for the
+    /// same App IDs so they don't pile up.
+    func replaceProfiles(_ datas: [Data]) {
+        for data in datas {
+            guard let profile = try? ProvisioningProfile.parse(data) else { continue }
+            for old in profiles where old.profile.applicationIdentifier == profile.applicationIdentifier {
+                deleteProfile(old)
+            }
+            let id = UUID()
+            let fileName = "\(id.uuidString).mobileprovision"
+            guard (try? data.write(to: directory.appendingPathComponent(fileName), options: .atomic)) != nil else { continue }
+            profiles.append(StoredProfile(id: id, fileName: fileName, profile: profile, importedAt: Date()))
+        }
+        profiles.sort { $0.profile.name.localizedCaseInsensitiveCompare($1.profile.name) == .orderedAscending }
+        saveProfiles()
+    }
+
     func deleteProfile(_ stored: StoredProfile) {
         try? FileManager.default.removeItem(at: fileURL(for: stored))
         profiles.removeAll { $0.id == stored.id }

@@ -10,6 +10,9 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+# Free Apple ID signing (Packages/AppleAccount), exposed to the app through this same library:
+# an iOS app can only link one Rust static library.
+appleaccount = { path = "../AppleAccount" }
 # idevice is pre-1.0 and breaks on point releases, so pin it exactly.
 idevice = { version = "=0.1.68", default-features = false, features = [
   "ring",

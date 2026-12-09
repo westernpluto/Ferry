@@ -53,6 +53,17 @@ char *atv_probe_host(const char *host, char **out_json);
 
 char *atv_inspect_ipa(const char *ipa_path, char **out_json);
 
+/// Free Apple ID signing. Asked for a two-factor code: request_json is
+/// {"last_error", "sms_number"}; write the code into out_code, or leave it empty to give up.
+typedef void (*FerryCodeCallback)(void *ctx, const char *request_json, char *out_code, size_t out_cap);
+
+/// Signs in with an Apple ID and returns a development certificate and profiles.
+/// request_json: {"email", "password", "anisette_url", "storage_dir", "devices": [[udid, name]],
+///                "bundles": [{"identifier", "name"}], "p12_password"}
+/// out_json: {"team_id", "team_name", "free", "p12" (base64), "profiles": [{"bundle_identifier", "profile"}]}
+/// Blocks (possibly minutes, waiting for a code); call from a background thread.
+char *ferry_apple_provision(const char *request_json, FerryCodeCallback code_cb, void *ctx, char **out_json);
+
 void atv_free_string(char *s);
 void atv_free_bytes(uint8_t *p, size_t len);
 

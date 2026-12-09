@@ -515,6 +515,47 @@ final class EntitlementMergeTests: XCTestCase {
     }
 }
 
+final class AppleIDTests: XCTestCase {
+    /// Made with: openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt (password "pass word"),
+    /// the way the install workflow hands sign-in state to the app.
+    private let fixture = "U2FsdGVkX1/MKkuAgMSsh5d4k6+BGyThvbhnhIUKvFU3nBjV7nofP8bFhPMUIsStEOAMJye8Bnlwj/lAzKrw2XF7RfiI06rcUT6HT9F7QqYOBekRPQFXWyHGSZtZGf6j"
+
+    func testDecryptsInstallPageHandOver() throws {
+        let data = try XCTUnwrap(Data(base64Encoded: fixture))
+        let plain = try XCTUnwrap(AppleIDStore.decryptOpenSSL(data, password: "pass word", iterations: 200_000))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: plain) as? [String: Any])
+        XCTAssertEqual(json["email"] as? String, "me@example.com")
+        XCTAssertEqual(json["udid"] as? String, "00008110-001A2B3C4D5E6F70")
+        XCTAssertNil(AppleIDStore.decryptOpenSSL(data, password: "wrong", iterations: 200_000))
+        XCTAssertNil(AppleIDStore.decryptOpenSSL(Data("nope".utf8), password: "pass word", iterations: 200_000))
+    }
+
+    @MainActor
+    func testFreeAccountBundleIdentifiers() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let signing = SigningStore(directory: folder.appendingPathComponent("profiles"))
+        let appleID = AppleIDStore(directory: folder.appendingPathComponent("appleid"))
+        var package = try TestData.package()
+        package.extensions = [BundleInfo(path: "Payload/Host.app/PlugIns/W.appex/",
+                                         plist: ["CFBundleIdentifier": "org.other.widget"],
+                                         hasCodeSignature: true, profile: nil)]
+        appleID.setTeamForTesting("TEAM123456")
+        appleID.chooseBundleIdentifiers(for: package, signing: signing)
+        let choices = try XCTUnwrap(signing.signingOverride(for: package))
+        XCTAssertEqual(choices.bundleIdentifier(for: "com.example.app"), "com.example.app.TEAM123456")
+        XCTAssertEqual(choices.bundleIdentifier(for: "com.example.app.watchkitapp"), "com.example.app.TEAM123456.watchkitapp")
+        XCTAssertEqual(choices.bundleIdentifier(for: "org.other.widget"), "com.example.app.TEAM123456.widget")
+
+        // Choices already made are kept.
+        var mine = SigningOverride()
+        mine.rebase(package, to: "com.me.app")
+        signing.setOverride(mine, for: package)
+        appleID.chooseBundleIdentifiers(for: package, signing: signing)
+        XCTAssertEqual(signing.signingOverride(for: package)?.bundleIdentifier(for: "com.example.app"), "com.me.app")
+        signing.setOverride(nil, for: package)
+    }
+}
+
 enum TestData {
     static func profileBlob(devices: [String]?, getTaskAllow: Bool = false, allDevices: Bool = false) throws -> Data {
         var plist: [String: Any] = [

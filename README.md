@@ -3,7 +3,7 @@
 Ferry signs and installs your own iOS apps on your iPhone, without a Mac. Apple Watch apps inside
 them install on your paired watch too.
 
-1. Once: add your signing certificate (`.p12`) and provisioning profiles.
+1. Once: sign in with your Apple ID (free), or add your own certificate (`.p12`) and profiles.
 2. Add an `.ipa` (from Xcode, CI or a colleague), or get one from a **source**.
 3. Tap **Sign & Install**. The app re-signs every bundle with your certificate, then iOS installs
    the iPhone app and watchOS installs the watch app.
@@ -13,13 +13,18 @@ Apps that are already signed for your devices can be installed without signing. 
 
 ## Get Ferry (no computer needed)
 
-You need a GitHub account, plus your certificate (`.p12`) and a provisioning profile for Ferry.
+You need a GitHub account, and either an Apple ID (free) or a paid developer account.
 
 1. Open the install page (`https://<user>.github.io/Ferry/`) in Safari and tap **Copy Ferry**.
 2. Tap **Make a Key on GitHub**, choose your copy, generate the key and paste it in.
-3. Add your certificate and profile, then tap **Install Ferry**.
+3. Choose how to sign, then tap **Install Ferry**:
+   - **My Apple ID (free):** your Apple ID, password and this iPhone's UDID (**Find My UDID**).
+     During the build, Apple sends a code to your devices; type it into the page.
+   - **My certificate (paid account):** your `.p12`, its password and a profile for Ferry.
 
 About 10 minutes later the page shows **Install**. Then open Ferry and follow **Get Started**.
+With an Apple ID, sign in with the same one in Ferry (no second code), and trust it once in
+Settings › General › VPN & Device Management.
 
 <details>
 <summary>What happens to my certificate?</summary>
@@ -30,6 +35,12 @@ About 10 minutes later the page shows **Install**. Then open Ferry and follow **
 - The key is only used on that page and is never saved. It expires after 7 days.
 - If GitHub won't let the page turn on Actions or Pages in your copy, the page tells you which
   setting to open.
+- Apple ID: the password is saved encrypted in your copy and deleted after signing, like a
+  certificate. The sign-in runs on GitHub with its own anisette server (device information Apple
+  requires), and the two-factor code travels encrypted. Ferry gets the sign-in state inside the
+  app, encrypted with your password, so it can carry on without asking for another code.
+- **Find My UDID** uses your own [UDID service](udid-service/) if you set one up (a free,
+  stateless Cloudflare Worker), otherwise a public UDID site.
 
 You can also add the secrets yourself (`SIGNING_CERTIFICATE_P12` and `PROVISIONING_PROFILE` as
 base64, `SIGNING_CERTIFICATE_PASSWORD`) and run the **Install page** workflow.
@@ -159,7 +170,19 @@ container app. Export that archive (Ad Hoc / Development) and import the resulti
 
 ## Signing on the iPhone
 
-Open **Settings › Signing** and add:
+There are two ways, in **Settings › Signing**:
+
+**Your Apple ID (free).** Sign in under **Apple ID**. When you install an app, Ferry registers its
+App IDs (as `<bundle ID>.<your team ID>`, since free accounts can't use other people's IDs, with
+extensions under it) and downloads fresh profiles, then signs as usual. Reinstalling an app renews
+it. Ferry renews itself too: it offers to when its 7 days are almost up, or use
+**Settings › Ferry Updates › Renew Now**. Apple's limits for free accounts: apps last 7 days, 3 apps
+at once (Ferry counts), 10 new App IDs a week (each extension needs one), and no push
+notifications. Paired Apple TVs are registered automatically. Ferry only ever replaces certificates
+it made itself, never ones from Xcode or other tools. Sign-in uses [isideload](https://github.com/nab138/isideload)
+(MIT) and an anisette server (default `ani.iloader.app`; set your own under Advanced).
+
+**Your own certificate (paid developer account).** Add:
 
 | File | Where to get it |
 | --- | --- |
@@ -295,7 +318,10 @@ Ferry/
   Models/    BundleInfo, AppPackage, ProvisioningProfile
   Views/     SwiftUI screens
 Packages/ZSignKit/        zsign-based signer (C++/OpenSSL) with a Swift API
-Packages/ATVBridge/       Rust C bridge over idevice for Apple TV pairing and installs
+Packages/ATVBridge/       Rust C bridge for Apple TV pairing and installs, and Apple ID signing
+Packages/AppleAccount/    Free Apple ID signing (isideload), plus the ferry-appleid tool for CI
+udid-service/             Optional Cloudflare Worker that tells the install page a UDID
+scripts/ci_appleid.py     Apple ID sign-in on the install page workflow
 scripts/build-atv-bridge.sh  builds Frameworks/ATVBridge.xcframework
 FerryTests/               Unit tests for parsing, validation, signing plans, manifest and HTTP handling
 scripts/make-local-cert.sh

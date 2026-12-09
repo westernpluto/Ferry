@@ -323,6 +323,58 @@ pub unsafe extern "C" fn atv_probe_host(
     })
 }
 
+/// Asked for a two-factor code. `request_json` is `{"last_error", "sms_number"}`. Write the
+/// NUL-terminated code into `out_code` (capacity `out_cap`); leave it empty to give up.
+pub type FerryCodeCallback = extern "C" fn(
+    ctx: *mut c_void,
+    request_json: *const c_char,
+    out_code: *mut c_char,
+    out_cap: usize,
+);
+
+/// Free Apple ID signing (Packages/AppleAccount): signs in, registers devices, and returns a
+/// development certificate and a profile for each requested bundle. `request_json` is a
+/// `ProvisionRequest`; on success `out_json` receives a `ProvisionResult` (free it with
+/// `atv_free_string`). Blocks, possibly for minutes while waiting for a code.
+///
+/// # Safety
+/// Pointers must be valid; `code_cb` may be called from another thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferry_apple_provision(
+    request_json: *const c_char,
+    code_cb: FerryCodeCallback,
+    ctx: *mut c_void,
+    out_json: *mut *mut c_char,
+) -> *mut c_char {
+    struct Context(*mut c_void);
+    // The pointer is only handed back to the caller's callback, which is thread-safe.
+    unsafe impl Send for Context {}
+    unsafe impl Sync for Context {}
+
+    guard(|| {
+        let request = unsafe { cstr(request_json, "request") }?;
+        let request: appleaccount::ProvisionRequest =
+            serde_json::from_str(request).map_err(|e| format!("bad request: {e}"))?;
+        let context = Context(ctx);
+        let result = appleaccount::provision(request, move |ask: appleaccount::CodeRequest| {
+            let context = &context;
+            let json =
+                CString::new(serde_json::to_string(&ask).unwrap_or_default()).unwrap_or_default();
+            let mut buffer = vec![0 as c_char; 32];
+            code_cb(context.0, json.as_ptr(), buffer.as_mut_ptr(), buffer.len());
+            let code = unsafe { CStr::from_ptr(buffer.as_ptr()) }
+                .to_string_lossy()
+                .trim()
+                .to_string();
+            (!code.is_empty()).then_some(code)
+        })?;
+        write_string_out(
+            out_json,
+            serde_json::to_string(&result).map_err(|e| e.to_string())?,
+        )
+    })
+}
+
 /// Free a string returned by any `atv_*` function.
 ///
 /// # Safety

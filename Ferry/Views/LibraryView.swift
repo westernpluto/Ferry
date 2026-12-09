@@ -189,6 +189,7 @@ private struct GetStartedSection: View {
 
     @EnvironmentObject private var store: PackageStore
     @EnvironmentObject private var signing: SigningStore
+    @EnvironmentObject private var appleID: AppleIDStore
     @AppStorage(SettingsKey.mode) private var mode: InstallMode = .local
     @AppStorage(SettingsKey.host) private var host = SettingsDefault.host
     @AppStorage(Self.hiddenKey) private var dismissed = false
@@ -201,7 +202,7 @@ private struct GetStartedSection: View {
     private static let hiddenKey = "getStarted.hidden"
     static var isHidden: Bool { UserDefaults.standard.bool(forKey: hiddenKey) }
 
-    private var signingDone: Bool { signing.isReady }
+    private var signingDone: Bool { signing.isReady || appleID.isSignedIn }
     private var installDone: Bool { mode == .remote || certificate.status == .trusted }
     private var appDone: Bool { !store.packages.isEmpty }
     private var allDone: Bool { signingDone && installDone && appDone }
@@ -210,7 +211,7 @@ private struct GetStartedSection: View {
         Group {
             if !dismissed && !allDone {
                 Section {
-                    step(1, "Add your certificate", "Your .p12 and provisioning profiles, once.", done: signingDone) {
+                    step(1, "Sign in with your Apple ID", "Free. Or add your own certificate and profiles.", done: signingDone) {
                         showingSigning = true
                     }
                     step(2, "Allow installing from this iPhone", "Create and trust Ferry's certificate. About a minute.", done: installDone) {
